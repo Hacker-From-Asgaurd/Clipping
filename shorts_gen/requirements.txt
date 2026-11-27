@@ -1,0 +1,23 @@
+# Core runtime & API
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+gradio>=4.44.0
+pydantic>=2.9.0
+python-dotenv>=1.0.1
+httpx>=0.27.0
+python-multipart>=0.0.9
+
+# Media download, audio/video processing & face detection
+yt-dlp>=2024.10.0
+opencv-python-headless>=4.10.0
+numpy>=1.26.0
+
+# Transcription (install PyTorch CUDA separately for gpu_local; see README/DEPLOY)
+faster-whisper>=1.0.3
+ctranslate2>=4.4.0
+
+# LLM backends
+google-genai>=1.0.0
+
+# Testing
+pytest>=8.3.0

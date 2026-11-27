@@ -1,0 +1,226 @@
+"""Phase 9 end-to-end pipeline, CLI, FastAPI auth/queue, and Gradio UI tests."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from shorts_gen.app.api import create_app
+from shorts_gen.app.config import load_settings
+from shorts_gen.app.pipeline import cleanup_old_jobs, run_pipeline
+from shorts_gen.app.ui import build_gradio_blocks
+from shorts_gen.cli import main as cli_main
+
+
+def _make_e2e_video(path: Path, duration: int = 36) -> None:
+    proc = subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc=duration={duration}:size=640x360:rate=25",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:duration={duration}",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-c:a",
+            "aac",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_end_to_end_pipeline_produces_n_clips_zip_and_timings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    src = tmp_path / "demo_36s.mp4"
+    _make_e2e_video(src, duration=36)
+
+    @dataclass
+    class _W:
+        word: str
+        start: float
+        end: float
+
+    @dataclass
+    class _Seg:
+        start: float
+        end: float
+        text: str
+        words: list[_W]
+
+    @dataclass
+    class _Info:
+        language: str
+        duration: float
+
+    class _FakeWhisper:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def transcribe(self, audio: str, **kwargs: Any):
+            segs = []
+            for idx in range(0, 35, 5):
+                ws = [
+                    _W("Funny", idx + 0.1, idx + 0.9),
+                    _W("clip", idx + 1.0, idx + 1.8),
+                    _W("moment!", idx + 1.9, idx + 3.8),
+                ]
+                segs.append(_Seg(idx + 0.1, idx + 3.8, "Funny clip moment!", ws))
+            return segs, _Info("en", 36.0)
+
+    class _FakeLLM:
+        name = "mock_llm"
+
+        def generate(self, prompt: str) -> str:
+            # Parse candidate windows right out of prompt so all shortlisted windows are scored.
+            marker = "CANDIDATES:\n"
+            cands = json.loads(prompt.split(marker, 1)[1])
+            scored = [
+                {
+                    "start": c["start"],
+                    "end": c["end"],
+                    "score": 9.0 if i == 0 else 7.5,
+                    "reason": f"Highlight #{i + 1}",
+                }
+                for i, c in enumerate(cands)
+            ]
+            return json.dumps({"clips": scored})
+
+    class _NoFace:
+        def detect(self, frame_bgr: np.ndarray):
+            return []
+
+    monkeypatch.setenv("ASR_BACKEND", "faster_whisper")
+    cfg = load_settings(profile_override="cpu_fast", cuda_checker=lambda: False)
+    jobs_dir = tmp_path / "jobs"
+
+    result = run_pipeline(
+        file_path=src,
+        count=1,
+        ratio="9:16",
+        settings=cfg,
+        jobs_dir=jobs_dir,
+        llm_backend=_FakeLLM(),
+        face_detector=_NoFace(),
+        model_factory=_FakeWhisper,
+    )
+
+    assert result["clip_count"] == 1
+    clip_path = Path(result["clips"][0]["output_path"])
+    assert clip_path.exists()
+    zip_path = Path(result["zip_path"])
+    assert zip_path.exists()
+    with zipfile.ZipFile(zip_path) as zf:
+        assert clip_path.name in zf.namelist()
+
+    assert set(result["timings"]["stages"].keys()) >= {"ingest", "transcribe", "shortlist", "score", "select"}
+
+    # Re-run with cached outputs + CLI --file check.
+    exit_code = cli_main(
+        [
+            "--file",
+            str(src),
+            "--count",
+            "1",
+            "--ratio",
+            "9:16",
+            "--profile",
+            "cpu_fast",
+            "--jobs-dir",
+            str(jobs_dir),
+        ]
+    )
+    assert exit_code == 0
+
+
+def test_api_rejects_unauthenticated_and_runs_queued_job_with_cleanup(tmp_path: Path) -> None:
+    jobs_dir = tmp_path / "jobs"
+    fake_clip = tmp_path / "clip_01_9x16.mp4"
+    fake_clip.write_bytes(b"mp4-bytes")
+    fake_zip = tmp_path / "shorts_9x16.zip"
+    with zipfile.ZipFile(fake_zip, "w") as zf:
+        zf.write(fake_clip, arcname=fake_clip.name)
+
+    def fake_pipeline(**kwargs: Any) -> dict[str, Any]:
+        return {
+            "video_id": "abc123",
+            "clip_count": 1,
+            "clips": [{"rank": 1, "output_path": str(fake_clip)}],
+            "zip_path": str(fake_zip),
+            "timings": {"total_seconds": 0.1},
+        }
+
+    app = create_app(password="secret123", jobs_dir=jobs_dir, pipeline_runner=fake_pipeline, mount_ui=False)
+
+    with TestClient(app) as client:
+        # Public health check works.
+        assert client.get("/health").status_code == 200
+
+        # Unauthenticated requests must be rejected with 401.
+        unauth = client.post("/jobs", json={"url": "https://youtu.be/dQw4w9WgXcQ", "count": 2})
+        assert unauth.status_code == 401
+        wrong = client.post(
+            "/jobs",
+            json={"url": "https://youtu.be/dQw4w9WgXcQ", "count": 2},
+            headers={"Authorization": "Bearer wrong"},
+        )
+        assert wrong.status_code == 401
+
+        # Authenticated upload job runs on single-worker queue and cleans up staging file.
+        auth_headers = {"Authorization": "Bearer secret123"}
+        resp = client.post(
+            "/jobs/upload",
+            headers=auth_headers,
+            files={"file": ("demo.mp4", b"video-bytes", "video/mp4")},
+            data={"count": "1", "ratio": "9:16"},
+        )
+        assert resp.status_code == 202
+        job_id = resp.json()["job_id"]
+
+        status_data: dict[str, Any] = {}
+        for _ in range(40):
+            r = client.get(f"/jobs/{job_id}", headers=auth_headers)
+            assert r.status_code == 200
+            status_data = r.json()
+            if status_data["status"] in ("done", "error"):
+                break
+            time.sleep(0.05)
+
+        assert status_data["status"] == "done"
+        assert client.get(f"/jobs/{job_id}/zip", headers=auth_headers).status_code == 200
+        assert client.get(f"/jobs/{job_id}/clips/{fake_clip.name}", headers=auth_headers).status_code == 200
+        # Temporary staged upload was removed after job completion.
+        assert list((jobs_dir / "_uploads").glob("*")) == []
+
+
+def test_cleanup_old_jobs_and_gradio_blocks_build(tmp_path: Path) -> None:
+    for i in range(4):
+        d = tmp_path / f"job_{i}"
+        d.mkdir()
+        (d / "data.txt").write_text("x", encoding="utf-8")
+    removed = cleanup_old_jobs(tmp_path, max_age_hours=24.0, keep_latest=2)
+    assert len(removed) == 2
+
+    blocks = build_gradio_blocks(jobs_dir=tmp_path)
+    assert blocks is not None

@@ -1,0 +1,8 @@
+.venv/
+.env
+jobs/
+jobs_bench/
+__pycache__/
+*.pyc
+.pytest_cache/
+.git/
