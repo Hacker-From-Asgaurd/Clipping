@@ -170,13 +170,15 @@ def build_piecewise_expr(points: list[tuple[float, int]], max_segments: int = 45
         return str(int(points[0][1]))
 
     terms: list[str] = []
-    for (t0, v0), (t1, v1) in zip(points, points[1:]):
+    for idx, ((t0, v0), (t1, v1)) in enumerate(zip(points, points[1:])):
         dt = max(0.001, t1 - t0)
         if v0 == v1:
             seg_expr = f"{v0}"
         else:
             seg_expr = f"({v0}+({v1 - v0})*(t-{t0:.3f})/{dt:.3f})"
-        terms.append(f"between(t,{t0:.3f},{t1:.3f})*{seg_expr}")
+        # Half-open intervals [t0, t1) ensure exactly one term is active on frame boundaries.
+        cond = f"lt(t,{t1:.3f})" if idx == 0 and t0 <= 0.0 else f"gte(t,{t0:.3f})*lt(t,{t1:.3f})"
+        terms.append(f"{cond}*{seg_expr}")
 
     last_t, last_v = points[-1]
     terms.append(f"gte(t,{last_t:.3f})*{last_v}")

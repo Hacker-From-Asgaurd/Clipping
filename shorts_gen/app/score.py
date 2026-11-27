@@ -18,7 +18,7 @@ class LLMClipScore(BaseModel):
     """Single scored candidate returned by the LLM."""
 
     start: float = Field(ge=0.0)
-    end: float = Field(gt=0.0)
+    end: float = Field(ge=0.0)
     score: float = Field(ge=0.0, le=10.0)
     reason: str = Field(min_length=1)
 
@@ -202,6 +202,9 @@ def parse_llm_scores(raw_text: str) -> list[LLMClipScore]:
     if isinstance(parsed, list):
         parsed = {"clips": parsed}
     envelope = LLMScoreEnvelope.model_validate(parsed)
+    for clip in envelope.clips:
+        if clip.end <= clip.start:
+            raise ValueError(f"Clip end ({clip.end}) must be greater than start ({clip.start}).")
     return envelope.clips
 
 

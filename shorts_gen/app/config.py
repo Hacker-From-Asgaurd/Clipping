@@ -138,8 +138,8 @@ def load_settings(
     if profile == "gpu_local":
         default_device = "cuda"
         default_asr = "faster_whisper"
-        # Tuned for 6 GB VRAM (RTX 4050 Laptop): distil-large-v3 + int8_float16 (~2-3 GB)
-        default_whisper_model = "distil-large-v3"
+        # Tuned for 6 GB VRAM (RTX 4050 Laptop): large-v3 + int8_float16 (~2.5 GB, multilingual)
+        default_whisper_model = "large-v3"
         default_compute_type = "int8_float16"
         default_llm = "ollama"
         default_ollama_model = "qwen2.5:3b"

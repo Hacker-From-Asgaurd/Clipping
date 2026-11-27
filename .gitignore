@@ -1,5 +1,6 @@
 .venv/
 .env
+cookies*.txt
 jobs/
 jobs_bench/
 __pycache__/

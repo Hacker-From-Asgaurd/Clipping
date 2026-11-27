@@ -143,3 +143,24 @@ def test_real_yunet_detector_initializes_and_runs() -> None:
     det = YuNetFaceDetector()
     blank = np.zeros((180, 320, 3), dtype=np.uint8)
     assert det.detect(blank) == []
+
+
+def test_piecewise_expr_has_no_boundary_double_addition() -> None:
+    from shorts_gen.app.reframe import build_piecewise_expr
+
+    expr = build_piecewise_expr([(0.0, 700), (2.4, 650), (2.8, 600), (5.2, 620)])
+    assert "between(" not in expr
+
+    def eval_expr(t_val: float) -> float:
+        env = {
+            "t": t_val,
+            "lt": lambda a, b: 1.0 if a < b else 0.0,
+            "gte": lambda a, b: 1.0 if a >= b else 0.0,
+        }
+        return float(eval(expr, {"__builtins__": {}}, env))
+
+    assert eval_expr(0.0) == pytest.approx(700.0)
+    assert eval_expr(2.4) == pytest.approx(650.0)
+    assert eval_expr(2.8) == pytest.approx(600.0)
+    assert eval_expr(5.2) == pytest.approx(620.0)
+    assert eval_expr(6.0) == pytest.approx(620.0)

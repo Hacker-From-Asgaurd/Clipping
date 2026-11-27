@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -12,11 +13,46 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:
+    pass
+
 from shorts_gen.app.timing import stage_timer
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 
 _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+YOUTUBE_BOT_BLOCK_MSG = (
+    "YouTube blocked the download. Set YTDLP_COOKIES_FROM_BROWSER or use --file / upload."
+)
+
+
+def ytdlp_cookie_args() -> list[str]:
+    """Return optional yt-dlp cookie CLI flags from environment without logging secrets."""
+    args: list[str] = []
+    browser = (os.getenv("YTDLP_COOKIES_FROM_BROWSER") or "").strip()
+    cookies_file = (os.getenv("YTDLP_COOKIES_FILE") or "").strip()
+    if browser:
+        args.extend(["--cookies-from-browser", browser])
+    if cookies_file:
+        args.extend(["--cookies", cookies_file])
+    return args
+
+
+def is_youtube_bot_block(stderr: str) -> bool:
+    """Return True if yt-dlp stderr reports YouTube's anti-bot sign-in prompt."""
+    normalized = (stderr or "").replace("\u2019", "'").lower()
+    return "sign in to confirm you're not a bot" in normalized
+
+
+def format_ytdlp_error(action: str, stderr: str) -> str:
+    """Build a safe user-facing yt-dlp error message."""
+    if is_youtube_bot_block(stderr):
+        return YOUTUBE_BOT_BLOCK_MSG
+    return f"yt-dlp {action} failed: {stderr.strip()}"
 
 
 def _default_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
@@ -114,6 +150,7 @@ def from_url(
     job_dir.mkdir(parents=True, exist_ok=True)
 
     with stage_timer(video_id, "ingest", jobs_dir=jobs_dir, metadata={"source_type": "url"}):
+        cookie_args = ytdlp_cookie_args()
         info_proc = runner(
             [
                 sys.executable,
@@ -122,11 +159,12 @@ def from_url(
                 "--dump-single-json",
                 "--no-playlist",
                 "--no-warnings",
+                *cookie_args,
                 url,
             ]
         )
         if info_proc.returncode != 0:
-            raise RuntimeError(f"yt-dlp metadata fetch failed: {info_proc.stderr.strip()}")
+            raise RuntimeError(format_ytdlp_error("metadata fetch", info_proc.stderr))
 
         info_data = json.loads(info_proc.stdout)
         canonical_id = str(info_data.get("id") or video_id)
@@ -157,13 +195,14 @@ def from_url(
                 "mp4",
                 "--no-playlist",
                 "--no-warnings",
+                *cookie_args,
                 "-o",
                 out_template,
                 url,
             ]
         )
         if dl_proc.returncode != 0:
-            raise RuntimeError(f"yt-dlp analysis download failed: {dl_proc.stderr.strip()}")
+            raise RuntimeError(format_ytdlp_error("analysis download", dl_proc.stderr))
 
         media_file = _find_downloaded_file(job_dir, "analysis")
         if media_file is None:
@@ -282,13 +321,14 @@ def fetch_range(
                 "mp4",
                 "--no-playlist",
                 "--no-warnings",
+                *ytdlp_cookie_args(),
                 "-o",
                 out_tpl,
                 source_str,
             ]
         )
         if proc.returncode != 0:
-            raise RuntimeError(f"yt-dlp range download failed: {proc.stderr.strip()}")
+            raise RuntimeError(format_ytdlp_error("range download", proc.stderr))
         produced = _find_downloaded_file(ranges_dir, stem)
         if produced is None:
             raise FileNotFoundError(f"Expected range output matching {stem} in {ranges_dir}")

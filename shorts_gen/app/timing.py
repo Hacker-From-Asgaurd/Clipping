@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
+
+_TIMINGS_LOCK = threading.Lock()
 
 
 def timings_path_for(video_id: str, jobs_dir: Path | str = "jobs") -> Path:
@@ -31,9 +34,20 @@ def save_timings(video_id: str, data: dict[str, Any], jobs_dir: Path | str = "jo
     data["total_seconds"] = round(
         sum(float(entry.get("wall_seconds", 0.0)) for entry in stages.values()), 4
     )
-    tmp_path = path.with_suffix(".json.tmp")
+    tmp_path = path.with_name(f"{path.stem}.{threading.get_ident()}.json.tmp")
     tmp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    tmp_path.replace(path)
+    try:
+        for attempt in range(5):
+            try:
+                tmp_path.replace(path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
     return path
 
 
@@ -70,6 +84,7 @@ def stage_timer(
         if error_msg is not None:
             record["error"] = error_msg
 
-        data = load_timings(video_id, jobs_dir)
-        data.setdefault("stages", {})[stage] = record
-        save_timings(video_id, data, jobs_dir)
+        with _TIMINGS_LOCK:
+            data = load_timings(video_id, jobs_dir)
+            data.setdefault("stages", {})[stage] = record
+            save_timings(video_id, data, jobs_dir)

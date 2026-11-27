@@ -20,6 +20,51 @@ def _parse_ui_count(mode: str, custom_n: float | int) -> int | str:
     return max(1, int(custom_n))
 
 
+def format_ui_outputs(result: dict[str, Any]) -> tuple[dict[str, Any], str, list[str], str | None]:
+    """Format pipeline result into Gradio warning banner, summary markdown, clips, and ZIP."""
+    clip_count = int(result.get("clip_count", 0))
+    if clip_count == 0:
+        banner = (
+            "> **Warning:** 0 clips were generated. Try lowering the score threshold, "
+            "switching to **Fixed N**, or changing `WHISPER_MODEL`."
+        )
+        return (
+            gr.update(value=banner, visible=True),
+            "### No clips generated (`clip_count = 0`)",
+            [],
+            None,
+        )
+
+    is_low_conf = bool(result.get("low_confidence")) or any(
+        bool(c.get("low_confidence")) for c in result.get("clips") or []
+    )
+    if is_low_conf:
+        banner_update = gr.update(
+            value=(
+                "> **Low confidence:** No segments met the auto score threshold; "
+                "showing the top fallback clip(s)."
+            ),
+            visible=True,
+        )
+    else:
+        banner_update = gr.update(value="", visible=False)
+
+    lines = [
+        f"### Generated {clip_count} clip(s) (`{result['ratio']}` | `{result['profile']}` / `{result['encoder']}`)",
+        f"**Total pipeline time:** `{result.get('timings', {}).get('total_seconds', 0.0):.2f}s`",
+        "",
+    ]
+    clip_files: list[str] = []
+    for clip in result.get("clips") or []:
+        clip_files.append(clip["output_path"])
+        lc_tag = " **[low confidence]**" if clip.get("low_confidence") else ""
+        lines.append(
+            f"- **Clip #{clip['rank']}**{lc_tag} (`{clip['start']:.1f}s – {clip['end']:.1f}s`, "
+            f"score `{clip['score']}`): {clip['reason']}"
+        )
+    return banner_update, "\n".join(lines), clip_files, result.get("zip_path")
+
+
 def build_gradio_blocks(
     jobs_dir: Path | str | None = None,
     runner_fn: Callable[..., dict[str, Any]] = run_pipeline,
@@ -36,7 +81,7 @@ def build_gradio_blocks(
         profile: str,
         highlight: bool,
         fallback: str,
-    ) -> tuple[str, list[str], str | None]:
+    ) -> tuple[dict[str, Any], str, list[str], str | None]:
         clean_url = (url or "").strip() or None
         file_path = uploaded_file or None
         if not clean_url and not file_path:
@@ -45,30 +90,26 @@ def build_gradio_blocks(
         cfg = load_settings(profile_override=profile)
         resolved_count = _parse_ui_count(count_mode, custom_count)
 
-        result = runner_fn(
-            url=clean_url,
-            file_path=file_path,
-            count=resolved_count,
-            ratio=ratio,
-            highlight=highlight,
-            fallback=fallback,
-            settings=cfg,
-            jobs_dir=jobs_dir,
-        )
-
-        lines = [
-            f"### Generated {result['clip_count']} clip(s) (`{result['ratio']}` | `{result['profile']}` / `{result['encoder']}`)",
-            f"**Total pipeline time:** `{result['timings'].get('total_seconds', 0.0):.2f}s`",
-            "",
-        ]
-        clip_files: list[str] = []
-        for clip in result["clips"]:
-            clip_files.append(clip["output_path"])
-            lines.append(
-                f"- **Clip #{clip['rank']}** (`{clip['start']:.1f}s – {clip['end']:.1f}s`, "
-                f"score `{clip['score']}`): {clip['reason']}"
+        try:
+            result = runner_fn(
+                url=clean_url,
+                file_path=file_path,
+                count=resolved_count,
+                ratio=ratio,
+                highlight=highlight,
+                fallback=fallback,
+                settings=cfg,
+                jobs_dir=jobs_dir,
             )
-        return "\n".join(lines), clip_files, result["zip_path"]
+        except (RuntimeError, ValueError, FileNotFoundError) as exc:
+            return (
+                gr.update(value=f"> **Warning:** {exc}", visible=True),
+                "### Generation failed",
+                [],
+                None,
+            )
+
+        return format_ui_outputs(result)
 
     with gr.Blocks(title="shorts_gen — AI Video Clipper") as demo:
         gr.Markdown("# `shorts_gen` — Multi-Clip Shorts Generator")
@@ -101,6 +142,7 @@ def build_gradio_blocks(
                 run_btn = gr.Button("Generate Shorts", variant="primary")
 
             with gr.Column(scale=1):
+                warning_banner = gr.Markdown("", visible=False)
                 summary_md = gr.Markdown("Ready.")
                 clips_output = gr.File(label="Generated Clips (MP4)", file_count="multiple")
                 zip_output = gr.File(label="Download All Clips (ZIP)")
@@ -117,7 +159,7 @@ def build_gradio_blocks(
                 highlight_input,
                 fallback_input,
             ],
-            outputs=[summary_md, clips_output, zip_output],
+            outputs=[warning_banner, summary_md, clips_output, zip_output],
         )
 
     return demo

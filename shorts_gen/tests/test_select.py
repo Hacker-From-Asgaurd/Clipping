@@ -110,4 +110,25 @@ def test_select_auto_mode_applies_threshold_and_duration_cap(tmp_path: Path) -> 
     }
     low_res = select_clips(low_scores, transcript, count="auto", settings=cfg, jobs_dir=tmp_path)
     assert low_res["selected_count"] == 1
+    assert low_res["low_confidence"] is False
     assert low_res["clips"][0]["reason"] == "Only qualifying"
+
+
+def test_select_auto_mode_never_returns_zero_when_all_below_threshold(tmp_path: Path) -> None:
+    transcript = _make_sentence_transcript(600.0)
+    all_below = {
+        "video_id": "sel_auto_fallback",
+        "duration": 600.0,
+        "clips": [
+            {"start": 20.0, "end": 44.0, "score": 0.48, "reason": "Best weak candidate"},
+            {"start": 120.0, "end": 144.0, "score": 0.41, "reason": "Second weak candidate"},
+            {"start": 240.0, "end": 264.0, "score": 0.35, "reason": "Third weak candidate"},
+        ],
+    }
+    cfg = load_settings(profile_override="cpu_fast", cuda_checker=lambda: False)
+    res = select_clips(all_below, transcript, count="auto", settings=cfg, jobs_dir=tmp_path)
+
+    assert 1 <= res["selected_count"] <= 3
+    assert res["low_confidence"] is True
+    assert all(c["low_confidence"] is True for c in res["clips"])
+    assert res["clips"][0]["reason"] == "Best weak candidate"

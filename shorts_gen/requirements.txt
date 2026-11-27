@@ -8,7 +8,7 @@ httpx>=0.27.0
 python-multipart>=0.0.9
 
 # Media download, audio/video processing & face detection
-yt-dlp>=2024.10.0
+yt-dlp[default]>=2024.10.0
 opencv-python-headless>=4.10.0
 numpy>=1.26.0
 

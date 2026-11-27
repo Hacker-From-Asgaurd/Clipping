@@ -200,7 +200,7 @@ def build_ass_content(
     )
 
     cues = group_words_into_cues(words, ratio=ratio, max_lines=2)
-    events: list[str] = []
+    raw_events: list[tuple[float, float, str]] = []
 
     for cue_idx, cue in enumerate(cues):
         cue_words = cue["words"]
@@ -216,10 +216,7 @@ def build_ass_content(
             if next_cue_start is not None:
                 end_ts = min(end_ts, next_cue_start)
             end_ts = max(cue["start"] + 0.02, end_ts)
-            events.append(
-                f"Dialogue: 0,{format_ass_timestamp(cue['start'])},{format_ass_timestamp(end_ts)},"
-                f"Default,,0,0,0,,{'\\N'.join(line_strs)}"
-            )
+            raw_events.append((cue["start"], end_ts, "\\N".join(line_strs)))
             continue
 
         # Active-word highlight: emit strictly non-overlapping events per word inside the 2-line cue.
@@ -243,10 +240,24 @@ def build_ass_content(
                         tokens.append(w_txt)
                 rendered_lines.append(" ".join(tokens))
 
-            events.append(
-                f"Dialogue: 0,{format_ass_timestamp(ev_start)},{format_ass_timestamp(ev_end)},"
-                f"Default,,0,0,0,,{'\\N'.join(rendered_lines)}"
-            )
+            raw_events.append((ev_start, ev_end, "\\N".join(rendered_lines)))
+
+    # Quantize to centiseconds and enforce strictly non-overlapping intervals so libass never stacks 2 lines.
+    events: list[str] = []
+    prev_end_cs = 0
+    for idx, (s_sec, e_sec, body) in enumerate(raw_events):
+        s_cs = max(prev_end_cs, int(round(max(0.0, s_sec) * 100)))
+        raw_e_cs = int(round(max(0.0, e_sec) * 100))
+        if idx + 1 < len(raw_events):
+            next_raw_s_cs = int(round(max(0.0, raw_events[idx + 1][0]) * 100))
+            if next_raw_s_cs > s_cs:
+                raw_e_cs = min(raw_e_cs, next_raw_s_cs)
+        e_cs = max(s_cs + 1, raw_e_cs)
+        prev_end_cs = e_cs
+        events.append(
+            f"Dialogue: 0,{format_ass_timestamp(s_cs / 100.0)},{format_ass_timestamp(e_cs / 100.0)},"
+            f"Default,,0,0,0,,{body}"
+        )
 
     return header + "\n" + "\n".join(events) + ("\n" if events else ""), len(events)
 

@@ -7,13 +7,16 @@ import json
 import os
 import subprocess
 import sys
+import wave
 from pathlib import Path
 from typing import Any, Callable
 
 import httpx
+import numpy as np
 from pydantic import BaseModel, Field
 
 from shorts_gen.app.config import Settings, load_settings
+from shorts_gen.app.ingest import YOUTUBE_BOT_BLOCK_MSG, is_youtube_bot_block, ytdlp_cookie_args
 from shorts_gen.app.timing import stage_timer
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
@@ -245,12 +248,15 @@ def transcribe_from_captions_json3(
                 "--skip-download",
                 "--no-playlist",
                 "--no-warnings",
+                *ytdlp_cookie_args(),
                 "-o",
                 str(job_dir / "captions"),
                 str(manifest["source_ref"]),
             ]
         )
         if proc.returncode != 0:
+            if is_youtube_bot_block(proc.stderr):
+                raise CaptionsUnavailableError(YOUTUBE_BOT_BLOCK_MSG)
             raise CaptionsUnavailableError(f"yt-dlp subtitle fetch failed: {proc.stderr.strip()}")
         existing = sorted(job_dir.glob("captions*.json3"))
 
@@ -422,6 +428,18 @@ def _clear_cuda_cache() -> None:
         pass
 
 
+def _load_audio_input_for_whisper(audio_path: Path) -> np.ndarray | str:
+    """Decode 16 kHz mono 16-bit PCM WAV via stdlib wave to avoid PyAV metadata_errors mismatches."""
+    try:
+        with wave.open(str(audio_path), "rb") as wf:
+            if wf.getnchannels() == 1 and wf.getsampwidth() == 2 and wf.getframerate() == 16000:
+                raw = wf.readframes(wf.getnframes())
+                return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    except Exception:
+        pass
+    return str(audio_path)
+
+
 def transcribe_faster_whisper(
     audio_path: Path,
     video_id: str,
@@ -441,8 +459,10 @@ def transcribe_faster_whisper(
         compute_type=settings.whisper_compute_type,
     )
     try:
+        audio_input = _load_audio_input_for_whisper(audio_path)
         seg_iter, info = model.transcribe(
-            str(audio_path),
+            audio_input,
+            language=None,  # Auto-detect spoken language (e.g. Hindi/Hinglish/English)
             word_timestamps=True,
             vad_filter=True,
         )

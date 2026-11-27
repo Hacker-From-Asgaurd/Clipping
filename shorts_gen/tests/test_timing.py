@@ -37,3 +37,17 @@ def test_stage_timer_records_error_before_reraising(tmp_path: Path) -> None:
     assert stage["status"] == "error"
     assert "RuntimeError: boom" in stage["error"]
     assert stage["wall_seconds"] >= 0.0
+
+
+def test_stage_timer_thread_safe_concurrent_writes(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _run(idx: int) -> None:
+        with stage_timer("vid_conc", f"render_clip{idx}", jobs_dir=tmp_path):
+            pass
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(_run, range(1, 9)))
+
+    data = load_timings("vid_conc", jobs_dir=tmp_path)
+    assert set(data["stages"].keys()) == {f"render_clip{i}" for i in range(1, 9)}

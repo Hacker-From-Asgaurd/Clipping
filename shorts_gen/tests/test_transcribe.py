@@ -227,10 +227,17 @@ def test_faster_whisper_cuda_smoke_with_synthetic_speech_like_audio(tmp_path: Pa
     )
     assert gen.returncode == 0, gen.stderr
 
-    from shorts_gen.app.transcribe import extract_audio_wav
+    from shorts_gen.app.transcribe import _load_audio_input_for_whisper, extract_audio_wav
 
     job_dir = tmp_path / "job"
     job_dir.mkdir()
     wav = extract_audio_wav(sample, job_dir=job_dir)
     assert wav.exists()
     assert wav.stat().st_size > 30000
+
+    import numpy as np
+
+    arr = _load_audio_input_for_whisper(wav)
+    assert isinstance(arr, np.ndarray)
+    assert arr.dtype == np.float32
+    assert len(arr) >= 30000

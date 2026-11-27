@@ -151,7 +151,9 @@ def select_clips(
 
     if not force and selected_path.exists():
         cached = json.loads(selected_path.read_text(encoding="utf-8"))
-        if cached.get("requested_count") == normalized_count:
+        if cached.get("requested_count") == normalized_count and (
+            normalized_count != "auto" or cached.get("selected_count", 0) > 0
+        ):
             return cached
 
     duration = float(transcript.get("duration") or scores_result.get("duration") or 0.0)
@@ -182,12 +184,18 @@ def select_clips(
 
         snapped_candidates.sort(key=lambda c: float(c["score"]), reverse=True)
 
+        low_confidence = False
         if normalized_count == "auto":
             duration_min = max(1.0 / 60.0, duration / 60.0)
             max_clips = max(1, math.ceil(duration_min / 5.0))
             eligible = [
                 c for c in snapped_candidates if float(c["score"]) >= cfg.auto_score_threshold
             ]
+            if not eligible and snapped_candidates:
+                # Never return 0 clips in auto mode when candidates exist: return top 1-3 fallback clips.
+                low_confidence = True
+                max_clips = min(3, max(1, max_clips))
+                eligible = snapped_candidates
         else:
             max_clips = int(normalized_count)
             eligible = snapped_candidates
@@ -197,7 +205,7 @@ def select_clips(
             if len(chosen) >= max_clips:
                 break
             if _has_sufficient_gap(cand["start"], cand["end"], chosen, cfg.min_gap_sec):
-                chosen.append(cand)
+                chosen.append({**cand, "low_confidence": low_confidence})
 
         # Assign 1-based rank by score, then sort chronologically or keep rank metadata.
         for idx, item in enumerate(chosen, start=1):
@@ -209,6 +217,7 @@ def select_clips(
             "requested_count": normalized_count,
             "min_gap_sec": cfg.min_gap_sec,
             "auto_score_threshold": cfg.auto_score_threshold,
+            "low_confidence": low_confidence,
             "selected_count": len(chosen),
             "clips": chosen,
         }

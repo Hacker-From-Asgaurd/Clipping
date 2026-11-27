@@ -16,7 +16,7 @@ def test_gpu_local_defaults_with_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cfg.device == "cuda"
     assert cfg.fallback_to_cpu is False
     assert cfg.encoder == "h264_nvenc"
-    assert cfg.whisper_model == "distil-large-v3"
+    assert cfg.whisper_model == "large-v3"
     assert cfg.whisper_compute_type == "int8_float16"
     assert cfg.short_edge == 1080
     assert cfg.target_dimensions("9:16") == (1080, 1920)

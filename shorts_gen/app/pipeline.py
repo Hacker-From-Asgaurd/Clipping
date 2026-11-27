@@ -26,13 +26,21 @@ def create_clips_zip(
     zip_path: Path,
 ) -> Path:
     """Package rendered MP4 clips into a single downloadable ZIP archive."""
+    if not clip_paths:
+        raise ValueError("Cannot create ZIP archive: 0 clips were produced.")
+
+    resolved_paths: list[Path] = []
+    for path in clip_paths:
+        p = Path(path)
+        if not p.exists() or p.stat().st_size == 0:
+            raise FileNotFoundError(f"Rendered clip file is missing or empty: {p}")
+        resolved_paths.append(p)
+
     zip_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_zip = zip_path.with_suffix(".zip.tmp")
     with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_STORED) as zf:
-        for path in clip_paths:
-            p = Path(path)
-            if p.exists():
-                zf.write(p, arcname=p.name)
+        for p in resolved_paths:
+            zf.write(p, arcname=p.name)
     tmp_zip.replace(zip_path)
     return zip_path
 
@@ -137,6 +145,9 @@ def run_pipeline(
     )
 
     selected_clips = selected_res.get("clips") or []
+    if not selected_clips:
+        raise RuntimeError("No clips could be selected from the video (0 clips).")
+
     render_jobs: list[dict[str, Any]] = []
     clip_metadata: list[dict[str, Any]] = []
 
@@ -215,6 +226,7 @@ def run_pipeline(
                 "end": c_end,
                 "duration": round(c_dur, 3),
                 "score": clip.get("score"),
+                "low_confidence": bool(clip.get("low_confidence", False)),
                 "reason": clip.get("reason"),
                 "reframe_mode": reframe_plan.get("mode"),
                 "ass_path": sub_res["ass_path"],
@@ -222,7 +234,7 @@ def run_pipeline(
         )
 
     _notify("Stage 8/8: Rendering final clips...")
-    rendered = render_clips_batch(render_jobs, settings=cfg) if render_jobs else []
+    rendered = render_clips_batch(render_jobs, settings=cfg)
     for meta, ren in zip(clip_metadata, rendered):
         meta.update(ren)
 
@@ -241,6 +253,7 @@ def run_pipeline(
         "encoder": cfg.encoder,
         "ratio": ratio,
         "requested_count": count,
+        "low_confidence": bool(selected_res.get("low_confidence", False)),
         "clip_count": len(clip_metadata),
         "clips": clip_metadata,
         "zip_path": str(zip_path.resolve()),

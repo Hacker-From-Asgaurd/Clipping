@@ -16,8 +16,8 @@ from fastapi.testclient import TestClient
 
 from shorts_gen.app.api import create_app
 from shorts_gen.app.config import load_settings
-from shorts_gen.app.pipeline import cleanup_old_jobs, run_pipeline
-from shorts_gen.app.ui import build_gradio_blocks
+from shorts_gen.app.pipeline import cleanup_old_jobs, create_clips_zip, run_pipeline
+from shorts_gen.app.ui import build_gradio_blocks, format_ui_outputs
 from shorts_gen.cli import main as cli_main
 
 
@@ -224,3 +224,111 @@ def test_cleanup_old_jobs_and_gradio_blocks_build(tmp_path: Path) -> None:
 
     blocks = build_gradio_blocks(jobs_dir=tmp_path)
     assert blocks is not None
+
+
+def test_auto_mode_all_below_threshold_returns_fallback_clips_and_nonempty_zip(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    src = tmp_path / "low_scores_36s.mp4"
+    _make_e2e_video(src, duration=36)
+
+    @dataclass
+    class _W:
+        word: str
+        start: float
+        end: float
+
+    @dataclass
+    class _Seg:
+        start: float
+        end: float
+        text: str
+        words: list[_W]
+
+    @dataclass
+    class _Info:
+        language: str
+        duration: float
+
+    class _FakeWhisper:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def transcribe(self, audio: Any, **kwargs: Any):
+            segs = []
+            for idx in range(0, 35, 5):
+                ws = [
+                    _W("Quiet", idx + 0.1, idx + 0.9),
+                    _W("talk", idx + 1.0, idx + 1.8),
+                    _W("here.", idx + 1.9, idx + 3.8),
+                ]
+                segs.append(_Seg(idx + 0.1, idx + 3.8, "Quiet talk here.", ws))
+            return segs, _Info("hi", 36.0)
+
+    class _LowScoreLLM:
+        name = "low_mock_llm"
+
+        def generate(self, prompt: str) -> str:
+            marker = "CANDIDATES:\n"
+            cands = json.loads(prompt.split(marker, 1)[1])
+            # All LLM scores <= 2.0/10 so composite S stays well below 0.6 threshold.
+            scored = [
+                {"start": c["start"], "end": c["end"], "score": 2.0, "reason": "Low-energy banter"}
+                for c in cands
+            ]
+            return json.dumps({"clips": scored})
+
+    class _NoFace:
+        def detect(self, frame_bgr: np.ndarray):
+            return []
+
+    monkeypatch.setenv("ASR_BACKEND", "faster_whisper")
+    cfg = load_settings(profile_override="cpu_fast", cuda_checker=lambda: False)
+    jobs_dir = tmp_path / "jobs"
+
+    result = run_pipeline(
+        file_path=src,
+        count="auto",
+        ratio="9:16",
+        settings=cfg,
+        jobs_dir=jobs_dir,
+        llm_backend=_LowScoreLLM(),
+        face_detector=_NoFace(),
+        model_factory=_FakeWhisper,
+    )
+
+    assert 1 <= result["clip_count"] <= 3
+    assert result["low_confidence"] is True
+    assert all(c["score"] < cfg.auto_score_threshold for c in result["clips"])
+    assert all(c["low_confidence"] is True for c in result["clips"])
+
+    zip_path = Path(result["zip_path"])
+    assert zip_path.exists()
+    assert zip_path.stat().st_size > 0
+    with zipfile.ZipFile(zip_path) as zf:
+        assert len(zf.namelist()) == result["clip_count"]
+
+    banner_upd, summary_md, clip_files, out_zip = format_ui_outputs(result)
+    assert banner_upd["visible"] is True
+    assert "low confidence" in summary_md.lower()
+    assert len(clip_files) == result["clip_count"]
+    assert out_zip == result["zip_path"]
+
+
+def test_create_clips_zip_and_ui_reject_zero_or_missing_clips(tmp_path: Path) -> None:
+    zip_target = tmp_path / "never_written.zip"
+    with pytest.raises(ValueError, match="0 clips"):
+        create_clips_zip([], zip_target)
+    assert not zip_target.exists()
+
+    with pytest.raises(FileNotFoundError, match="missing or empty"):
+        create_clips_zip([tmp_path / "does_not_exist.mp4"], zip_target)
+    assert not zip_target.exists()
+
+    banner_upd, summary_md, clip_files, out_zip = format_ui_outputs({"clip_count": 0, "clips": []})
+    assert banner_upd["visible"] is True
+    assert "warning" in banner_upd["value"].lower()
+    assert "0" in summary_md
+    assert clip_files == []
+    assert out_zip is None

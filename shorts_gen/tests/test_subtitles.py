@@ -116,3 +116,29 @@ def test_ffmpeg_burns_generated_ass_across_ratios(tmp_path: Path, ratio: str) ->
     assert proc.returncode == 0, proc.stderr
     assert out_mp4.exists()
     assert out_mp4.stat().st_size > 1000
+
+
+def test_identical_word_start_times_never_overlap_dialogues() -> None:
+    words = [
+        {"text": "Thank", "start": 2.26, "end": 2.26},
+        {"text": "you.", "start": 2.26, "end": 2.84},
+        {"text": "This", "start": 18.46, "end": 18.46},
+        {"text": "is", "start": 18.46, "end": 18.46},
+        {"text": "Kathmandu", "start": 18.46, "end": 19.12},
+    ]
+    ass_text, count = build_ass_content(words, 1080, 1920, ratio="9:16", highlight=True)
+    assert count == 5
+
+    def _to_cs(ts: str) -> int:
+        h, m, rest = ts.split(":")
+        s, cs = rest.split(".")
+        return ((int(h) * 3600 + int(m) * 60 + int(s)) * 100) + int(cs)
+
+    intervals = []
+    for line in ass_text.splitlines():
+        if line.startswith("Dialogue:"):
+            parts = line.split(",", 3)
+            intervals.append((_to_cs(parts[1]), _to_cs(parts[2])))
+
+    for (_, prev_end), (next_start, _) in zip(intervals, intervals[1:]):
+        assert prev_end <= next_start
