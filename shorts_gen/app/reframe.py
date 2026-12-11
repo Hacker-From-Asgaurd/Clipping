@@ -11,6 +11,7 @@ from typing import Any, Protocol
 import cv2
 import numpy as np
 
+from shorts_gen.app.cancel import CancelToken
 from shorts_gen.app.config import ASPECT_RATIO_FACTORS, Settings, load_settings
 from shorts_gen.app.timing import stage_timer
 
@@ -192,6 +193,7 @@ def _sample_faces_from_video(
     detector: FaceDetector,
     sample_fps: float = 2.5,
     analysis_width: int = 320,
+    cancel_token: CancelToken | None = None,
 ) -> tuple[int, int, int, list[tuple[float, float, float]]]:
     """Sample frames at sample_fps on ~320px frames and return raw face centers."""
     cap = cv2.VideoCapture(str(media_path))
@@ -220,6 +222,8 @@ def _sample_faces_from_video(
         total_sampled = 0
 
         for t_rel in timestamps:
+            if cancel_token is not None:
+                cancel_token.check()
             abs_ms = (start + t_rel) * 1000.0
             cap.set(cv2.CAP_PROP_POS_MSEC, abs_ms)
             ok, frame = cap.read()
@@ -258,6 +262,8 @@ def plan_reframe(
     sample_fps: float = 2.5,
     detector: FaceDetector | None = None,
     force: bool = False,
+    cancel_token: CancelToken | None = None,
+    cache_path: Path | str | None = None,
 ) -> dict[str, Any]:
     """Compute an aspect-ratio reframe plan and ffmpeg filtergraph for one clip."""
     if fallback not in ("blur_letterbox", "center"):
@@ -265,18 +271,52 @@ def plan_reframe(
 
     cfg = settings or load_settings()
     base_jobs = Path(jobs_dir) if jobs_dir is not None else cfg.jobs_dir
-    out_w, out_h = cfg.target_dimensions(ratio)
+    is_original = ratio.strip().lower() == "original"
+    norm_ratio = "original" if is_original else ratio
+    out_w, out_h = (0, 0) if is_original else cfg.target_dimensions(norm_ratio)
 
-    ratio_tag = ratio.replace(":", "x")
-    cache_path = (
-        base_jobs / video_id / f"reframe_clip{clip_index}_{ratio_tag}.json"
-        if video_id
-        else None
+    ratio_tag = norm_ratio.replace(":", "x")
+    resolved_cache = (
+        Path(cache_path)
+        if cache_path is not None
+        else (base_jobs / video_id / f"reframe_clip{clip_index}_{ratio_tag}.json" if video_id else None)
     )
-    if cache_path and not force and cache_path.exists():
-        return json.loads(cache_path.read_text(encoding="utf-8"))
+    if resolved_cache and not force and resolved_cache.exists():
+        return json.loads(resolved_cache.read_text(encoding="utf-8"))
 
     def _compute() -> dict[str, Any]:
+        if is_original:
+            cap = cv2.VideoCapture(str(media_path))
+            if not cap.isOpened():
+                raise RuntimeError(f"Unable to open video for dimensions: {media_path}")
+            try:
+                src_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                src_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            finally:
+                cap.release()
+            if src_w <= 0 or src_h <= 0:
+                raise RuntimeError(f"Invalid video dimensions ({src_w}x{src_h}) for {media_path}")
+            even_w = max(2, src_w - (src_w % 2))
+            even_h = max(2, src_h - (src_h % 2))
+            needs_even_scale = (even_w, even_h) != (src_w, src_h)
+            return {
+                "mode": "original",
+                "ratio": "original",
+                "src_width": src_w,
+                "src_height": src_h,
+                "out_width": even_w,
+                "out_height": even_h,
+                "crop_w": src_w,
+                "crop_h": src_h,
+                "faces_detected": 0,
+                "frames_sampled": 0,
+                "face_coverage": 0.0,
+                "filter_type": "vf" if needs_even_scale else "none",
+                "vf": f"scale={even_w}:{even_h},setsar=1" if needs_even_scale else None,
+                "filter_complex": None,
+                "keyframes": [],
+            }
+
         face_det = detector or YuNetFaceDetector()
         src_w, src_h, total_sampled, raw_centers = _sample_faces_from_video(
             media_path=media_path,
@@ -284,10 +324,11 @@ def plan_reframe(
             end=end,
             detector=face_det,
             sample_fps=sample_fps,
+            cancel_token=cancel_token,
         )
-        crop_w, crop_h = compute_crop_dimensions(src_w, src_h, ratio)
+        crop_w, crop_h = compute_crop_dimensions(src_w, src_h, norm_ratio)
         src_ar = src_w / max(1, src_h)
-        rw, rh = ASPECT_RATIO_FACTORS[ratio]
+        rw, rh = ASPECT_RATIO_FACTORS[norm_ratio]
         target_ar = rw / rh
 
         # If source already matches target aspect ratio, direct scale is sufficient.
@@ -403,11 +444,11 @@ def plan_reframe(
             video_id,
             f"reframe_clip{clip_index}",
             jobs_dir=base_jobs,
-            metadata={"ratio": ratio},
+            metadata={"ratio": norm_ratio},
         ):
             plan = _compute()
-            if cache_path:
-                _write_json(cache_path, plan)
+            if resolved_cache:
+                _write_json(resolved_cache, plan)
             return plan
     return _compute()
 
@@ -417,6 +458,11 @@ def build_ffmpeg_video_filter_args(
     subtitle_filter: str | None = None,
 ) -> tuple[list[str], str | None]:
     """Return (ffmpeg_filter_args, map_video_label) combining reframe and optional ASS filter."""
+    if reframe_plan.get("filter_type") == "none":
+        if subtitle_filter:
+            return ["-vf", subtitle_filter], None
+        return [], None
+
     if reframe_plan["filter_type"] == "vf":
         vf = str(reframe_plan["vf"])
         if subtitle_filter:

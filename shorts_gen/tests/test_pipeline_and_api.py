@@ -332,3 +332,24 @@ def test_create_clips_zip_and_ui_reject_zero_or_missing_clips(tmp_path: Path) ->
     assert "0" in summary_md
     assert clip_files == []
     assert out_zip is None
+
+
+def test_cancel_token_terminates_subprocess_and_ui_stop_button(tmp_path: Path) -> None:
+    import sys
+    import threading
+    from shorts_gen.app.cancel import CancelController, CancelToken, JobCancelledError
+
+    token = CancelToken()
+    t = threading.Timer(0.3, token.cancel)
+    t.start()
+    with pytest.raises(JobCancelledError):
+        token.run_subprocess([sys.executable, "-c", "import time; time.sleep(10)"])
+
+    ctrl = CancelController()
+    active = ctrl.begin()
+    blocks = build_gradio_blocks(jobs_dir=tmp_path, cancel_controller=ctrl)
+    banner, summary = blocks._stop_handler()  # type: ignore[attr-defined]
+    assert active.is_cancelled() is True
+    assert banner["visible"] is True
+    assert "cancelled" in banner["value"].lower()
+    assert "stopped" in summary.lower()

@@ -274,11 +274,22 @@ def generate_subtitles(
     jobs_dir: Path | str | None = None,
     out_path: Path | str | None = None,
     force: bool = False,
+    out_dimensions: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Build and persist an ASS subtitle file for a single clip."""
     cfg = settings or load_settings()
     base_jobs = Path(jobs_dir) if jobs_dir is not None else cfg.jobs_dir
-    out_w, out_h = cfg.target_dimensions(ratio)
+    if ratio.strip().lower() == "original":
+        out_w, out_h = out_dimensions or cfg.target_dimensions("16:9")
+        if out_h > out_w:
+            layout_ratio = "9:16"
+        elif abs(out_w - out_h) <= 16:
+            layout_ratio = "1:1"
+        else:
+            layout_ratio = "16:9"
+    else:
+        layout_ratio = ratio
+        out_w, out_h = out_dimensions or cfg.target_dimensions(ratio)
 
     ratio_tag = ratio.replace(":", "x")
     if out_path is not None:
@@ -309,7 +320,7 @@ def generate_subtitles(
             words=words,
             out_w=out_w,
             out_h=out_h,
-            ratio=ratio,
+            ratio=layout_ratio,
             highlight=highlight,
         )
         ass_path.parent.mkdir(parents=True, exist_ok=True)

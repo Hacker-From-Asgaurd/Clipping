@@ -15,6 +15,7 @@ import httpx
 import numpy as np
 from pydantic import BaseModel, Field
 
+from shorts_gen.app.cancel import CancelToken
 from shorts_gen.app.config import Settings, load_settings
 from shorts_gen.app.ingest import YOUTUBE_BOT_BLOCK_MSG, is_youtube_bot_block, ytdlp_cookie_args
 from shorts_gen.app.timing import stage_timer
@@ -446,8 +447,11 @@ def transcribe_faster_whisper(
     settings: Settings,
     duration: float = 0.0,
     model_factory: Callable[..., Any] | None = None,
+    cancel_token: CancelToken | None = None,
 ) -> dict[str, Any]:
     """Transcribe audio locally using faster-whisper with word_timestamps=True."""
+    if cancel_token is not None:
+        cancel_token.check()
     if model_factory is None:
         from faster_whisper import WhisperModel
 
@@ -468,6 +472,8 @@ def transcribe_faster_whisper(
         )
         segments: list[dict[str, Any]] = []
         for seg in seg_iter:
+            if cancel_token is not None:
+                cancel_token.check()
             words: list[dict[str, Any]] = []
             for w in getattr(seg, "words", None) or []:
                 w_text = str(w.word).strip()
@@ -513,6 +519,7 @@ def transcribe_video(
     cmd_runner: CommandRunner | None = None,
     http_client: httpx.Client | None = None,
     model_factory: Callable[..., Any] | None = None,
+    cancel_token: CancelToken | None = None,
 ) -> dict[str, Any]:
     """Run Stage 2 transcription using configured backend and automatic fallback."""
     cfg = settings or load_settings()
@@ -574,10 +581,13 @@ def transcribe_video(
                             settings=cfg,
                             duration=duration,
                             model_factory=model_factory,
+                            cancel_token=cancel_token,
                         )
                 _write_json(transcript_path, result)
                 return result
             except Exception as exc:
+                if cancel_token is not None and cancel_token.is_cancelled():
+                    raise
                 errors.append(f"{backend}: {type(exc).__name__}: {exc}")
 
         raise RuntimeError("All transcription backends failed: " + " | ".join(errors))

@@ -38,16 +38,23 @@ docker run --rm --gpus all shorts_gen:gpu python shorts_gen/check_env.py
 ---
 
 ## Option B: Free Always-On Cloud (Hugging Face Spaces, CPU)
-Good for 24/7 availability when your PC is off. Uses `Dockerfile.cpu` (`PROFILE=cpu_fast`, 720p `libx264 -preset veryfast`).
+Good for 24/7 availability when your PC is off. Uses the root `Dockerfile` (synced with `shorts_gen/Dockerfile.cpu`: `PROFILE=cpu_fast`, `720p` `libx264 -preset veryfast`, `PORT=7860`) and the Docker Space metadata already present in `README.md`.
 
-1. Create a new Space on Hugging Face with **SDK: Docker** (Blank template).
-2. Push this repo with `shorts_gen/Dockerfile.cpu` renamed/referenced as `Dockerfile` at the Space root (or `app_port: 7860` in `README.md` YAML header).
-3. In Space **Settings → Variables and secrets**, set:
+1. Create a new Space on Hugging Face (`https://huggingface.co/new-space`):
+   - **Space SDK:** `Docker` (`Blank` template)
+   - **Space hardware:** `CPU basic · 2 vCPU · 16 GB RAM` (Free)
+2. In Space **Settings → Variables and secrets**, set:
    - `PROFILE=cpu_fast`
-   - `APP_PASSWORD=<your-password>`
+   - `APP_PASSWORD=<your-strong-password>`
+   - `AUTH_SECRET=<random-secret-string>`
    - `GEMINI_API_KEY=<your-free-tier-gemini-key>`
-   - `GROQ_API_KEY=<optional-groq-whisper-key>` (for fast hosted ASR when YouTube captions lack word timings)
-4. Tip: On cloud hosts, if YouTube challenges datacenter IPs, upload the video file directly in the Gradio UI.
+   - `ASR_BACKEND=hosted_asr` and `GROQ_API_KEY=<your-free-groq-key>` (fast hosted Whisper on CPU)
+   - *(Optional Google Sign-In)* `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, adding `https://<your-username>-<your-space>.hf.space/auth/google/callback` to Google Cloud Console **Authorized redirect URIs**.
+3. Push this repository to your Hugging Face Space remote:
+   ```powershell
+   git push https://huggingface.co/spaces/<your-username>/<your-space> main
+   ```
+4. Tip: On cloud hosts, if YouTube challenges datacenter IPs, upload the `.mp4` file directly in the Gradio UI.
 
 ---
 

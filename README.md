@@ -1,3 +1,13 @@
+---
+title: shorts_gen Studio
+emoji: 🎬
+colorFrom: indigo
+colorTo: purple
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # `shorts_gen` — GPU-Accelerated Multi-Clip Shorts Generator
 
 Convert YouTube links or uploaded videos into short-form vertical, square, or landscape clips (`9:16`, `4:5`, `1:1`, `16:9`) with word-highlighted ASS subtitles and face-tracked reframing.

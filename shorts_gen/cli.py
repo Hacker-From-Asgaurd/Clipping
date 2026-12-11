@@ -12,7 +12,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from shorts_gen.app.config import ASPECT_RATIO_FACTORS, load_settings  # noqa: E402
-from shorts_gen.app.pipeline import run_pipeline  # noqa: E402
+from shorts_gen.app.pipeline import run_pipeline, run_split_pipeline  # noqa: E402
 
 
 def parse_count(raw: str) -> int | str:
@@ -27,16 +27,38 @@ def parse_count(raw: str) -> int | str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Generate vertical/square short clips from a video.")
+    parser = argparse.ArgumentParser(description="Generate viral highlights or continuous fixed-length social clips.")
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument("--url", help="YouTube video URL")
     src.add_argument("--file", help="Path to local video file")
-    parser.add_argument("--count", type=parse_count, default="auto", help="Number of clips or 'auto'")
+    parser.add_argument(
+        "--mode",
+        choices=("highlights", "split"),
+        default="highlights",
+        help="Clipping mode: 'highlights' (AI best moments) or 'split' (continuous fixed-length parts)",
+    )
+    parser.add_argument("--count", type=parse_count, default="auto", help="Number of clips or 'auto' (highlights mode)")
+    parser.add_argument(
+        "--segment-seconds",
+        type=float,
+        default=30.0,
+        help="Seconds per continuous part in 'split' mode (default: 30)",
+    )
+    parser.add_argument(
+        "--no-remainder",
+        action="store_true",
+        help="Drop trailing shorter clip in 'split' mode",
+    )
+    parser.add_argument(
+        "--subtitles",
+        action="store_true",
+        help="Generate and burn subtitles in 'split' mode",
+    )
     parser.add_argument(
         "--ratio",
-        choices=tuple(ASPECT_RATIO_FACTORS.keys()),
-        default="9:16",
-        help="Target aspect ratio",
+        choices=("original", *ASPECT_RATIO_FACTORS.keys()),
+        default=None,
+        help="Target aspect ratio (default: '9:16' for highlights, 'original' for split)",
     )
     parser.add_argument(
         "--profile",
@@ -62,17 +84,36 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     settings = load_settings(profile_override=args.profile)
 
-    result = run_pipeline(
-        url=args.url,
-        file_path=args.file,
-        count=args.count,
-        ratio=args.ratio,
-        highlight=not args.no_highlight,
-        fallback=args.fallback,
-        settings=settings,
-        jobs_dir=args.jobs_dir,
-        force=args.force,
-    )
+    if args.mode == "split":
+        ratio = args.ratio or "original"
+        result = run_split_pipeline(
+            url=args.url,
+            file_path=args.file,
+            segment_seconds=args.segment_seconds,
+            ratio=ratio,
+            include_remainder=not args.no_remainder,
+            subtitles=args.subtitles,
+            highlight=not args.no_highlight,
+            fallback=args.fallback,
+            settings=settings,
+            jobs_dir=args.jobs_dir,
+            force=args.force,
+        )
+    else:
+        ratio = args.ratio or "9:16"
+        if ratio == "original":
+            parser.error("--ratio original is only supported with --mode split")
+        result = run_pipeline(
+            url=args.url,
+            file_path=args.file,
+            count=args.count,
+            ratio=ratio,
+            highlight=not args.no_highlight,
+            fallback=args.fallback,
+            settings=settings,
+            jobs_dir=args.jobs_dir,
+            force=args.force,
+        )
 
     if args.json:
         print(json.dumps(result, indent=2))

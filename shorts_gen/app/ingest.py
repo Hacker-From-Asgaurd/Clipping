@@ -369,3 +369,54 @@ def fetch_range(
     if not target.exists():
         raise FileNotFoundError(f"Expected trimmed range file at {target}")
     return target
+
+
+def download_full_media(
+    url: str,
+    video_id: str,
+    quality: int = 1080,
+    jobs_dir: Path | str = "jobs",
+    force: bool = False,
+    cmd_runner: CommandRunner | None = None,
+) -> Path:
+    """Download the full video once at target quality for continuous multi-part splitting."""
+    runner = cmd_runner or _default_runner
+    job_dir = Path(jobs_dir) / video_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    target = job_dir / f"full_{quality}p.mp4"
+    if not force and target.exists() and target.stat().st_size > 0:
+        return target
+
+    fmt = (
+        f"bv*[height<={quality}][ext=mp4]+ba[ext=m4a]/"
+        f"b[height<={quality}][ext=mp4]/"
+        f"bv*[height<={quality}]+ba/"
+        f"b[height<={quality}]/best"
+    )
+    stem = target.stem
+    out_tpl = str(job_dir / f"{stem}.%(ext)s")
+    proc = runner(
+        [
+            sys.executable,
+            "-m",
+            "yt_dlp",
+            "-f",
+            fmt,
+            "--merge-output-format",
+            "mp4",
+            "--no-playlist",
+            "--no-warnings",
+            *ytdlp_cookie_args(),
+            "-o",
+            out_tpl,
+            str(url),
+        ]
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(format_ytdlp_error("full download", proc.stderr))
+    produced = _find_downloaded_file(job_dir, stem)
+    if produced is None:
+        raise FileNotFoundError(f"Expected downloaded video matching {stem} in {job_dir}")
+    if produced != target:
+        produced.replace(target)
+    return target
