@@ -38,7 +38,7 @@ docker run --rm --gpus all shorts_gen:gpu python shorts_gen/check_env.py
 ---
 
 ## Option B: Free Always-On Cloud (Hugging Face Spaces, CPU)
-Good for 24/7 availability when your PC is off. Uses the root `Dockerfile` (synced with `shorts_gen/Dockerfile.cpu`: `PROFILE=cpu_fast`, `720p` `libx264 -preset veryfast`, `PORT=7860`) and the Docker Space metadata already present in `README.md`.
+Good for 24/7 availability when your PC is off. Uses the root `Dockerfile` (`PROFILE=cpu_fast`, `720p` `libx264 -preset veryfast`, `PORT=7860`) and the Docker Space metadata already present in `README.md`.
 
 1. Create a new Space on Hugging Face (`https://huggingface.co/new-space`):
    - **Space SDK:** `Docker` (`Blank` template)
